@@ -1,0 +1,414 @@
+/* ─── CardGrade App ─── */
+
+const GRADE_LABELS = {
+  10: 'Gem Mint', 9.5: 'Gem Mint', 9: 'Mint', 8.5: 'Near Mint-Mint+',
+  8: 'Near Mint-Mint', 7.5: 'Near Mint+', 7: 'Near Mint',
+  6.5: 'Excellent-Near Mint+', 6: 'Excellent-Near Mint',
+  5: 'Excellent', 4: 'Very Good-Excellent', 3: 'Very Good',
+  2: 'Good', 1.5: 'Fair', 1: 'Poor'
+};
+
+let currentImageBase64 = null;
+let currentImageMime = 'image/jpeg';
+let currentAnalysis = null;
+let currentSource = 'ebay';
+
+// ─── Init ───
+document.addEventListener('DOMContentLoaded', () => {
+  const savedKey = localStorage.getItem('cg_api_key');
+  if (savedKey) showApp();
+  else showSetup();
+  bindEvents();
+});
+
+function bindEvents() {
+  // Setup
+  document.getElementById('save-key-btn').addEventListener('click', saveKey);
+  document.getElementById('api-key-input').addEventListener('keydown', e => { if (e.key === 'Enter') saveKey(); });
+
+  // Capture
+  document.getElementById('camera-btn').addEventListener('click', () => document.getElementById('file-input').click());
+  document.getElementById('upload-btn').addEventListener('click', () => document.getElementById('upload-input').click());
+  document.getElementById('capture-zone').addEventListener('click', () => {
+    if (!currentImageBase64) document.getElementById('file-input').click();
+  });
+  document.getElementById('file-input').addEventListener('change', e => handleFile(e.target.files[0]));
+  document.getElementById('upload-input').addEventListener('change', e => handleFile(e.target.files[0]));
+  document.getElementById('analyze-btn').addEventListener('click', analyzeCard);
+
+  // Results
+  document.getElementById('scan-another-btn').addEventListener('click', resetToCapture);
+  document.getElementById('share-btn').addEventListener('click', shareReport);
+
+  // Settings
+  document.getElementById('settings-btn').addEventListener('click', () => {
+    document.getElementById('settings-api-key').value = localStorage.getItem('cg_api_key') || '';
+    document.getElementById('settings-modal').classList.remove('hidden');
+  });
+  document.getElementById('close-settings').addEventListener('click', () => {
+    document.getElementById('settings-modal').classList.add('hidden');
+  });
+  document.getElementById('update-key-btn').addEventListener('click', () => {
+    const key = document.getElementById('settings-api-key').value.trim();
+    if (key) { localStorage.setItem('cg_api_key', key); showToast('API key updated ✓'); }
+    document.getElementById('settings-modal').classList.add('hidden');
+  });
+
+  // Comp source tabs
+  document.querySelectorAll('.source-tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.source-tab').forEach(t => t.classList.remove('active'));
+      tab.classList.add('active');
+      currentSource = tab.dataset.source;
+      if (currentAnalysis) renderComps(currentAnalysis, currentSource);
+    });
+  });
+}
+
+// ─── Setup / App Toggle ───
+function showSetup() {
+  document.getElementById('setup-screen').classList.add('active');
+  document.getElementById('app-screen').classList.remove('active');
+}
+function showApp() {
+  document.getElementById('setup-screen').classList.remove('active');
+  document.getElementById('app-screen').classList.add('active');
+}
+function saveKey() {
+  const key = document.getElementById('api-key-input').value.trim();
+  if (!key || !key.startsWith('sk-')) { showToast('Please enter a valid API key'); return; }
+  localStorage.setItem('cg_api_key', key);
+  showApp();
+}
+
+// ─── File Handling ───
+function handleFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  currentImageMime = file.type || 'image/jpeg';
+  reader.onload = e => {
+    currentImageBase64 = e.target.result.split(',')[1];
+    const img = document.getElementById('card-preview-img');
+    img.src = e.target.result;
+    img.classList.remove('hidden');
+    document.querySelector('.capture-idle').style.display = 'none';
+    document.getElementById('analyze-btn').classList.remove('hidden');
+    document.getElementById('result-thumb').src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+// ─── Reset ───
+function resetToCapture() {
+  currentImageBase64 = null;
+  currentAnalysis = null;
+  document.getElementById('card-preview-img').classList.add('hidden');
+  document.getElementById('card-preview-img').src = '';
+  document.querySelector('.capture-idle').style.display = '';
+  document.getElementById('analyze-btn').classList.add('hidden');
+  document.getElementById('file-input').value = '';
+  document.getElementById('upload-input').value = '';
+  document.getElementById('results-section').classList.add('hidden');
+  document.getElementById('capture-section').classList.remove('hidden');
+  document.getElementById('loading-section').classList.add('hidden');
+  // Reset steps
+  ['step-1','step-2','step-3','step-4'].forEach(id => {
+    const el = document.getElementById(id);
+    el.classList.remove('done');
+    if (id === 'step-1') el.classList.add('active');
+    else el.classList.remove('active');
+  });
+}
+
+// ─── Analysis ───
+async function analyzeCard() {
+  if (!currentImageBase64) return;
+  const apiKey = localStorage.getItem('cg_api_key');
+  if (!apiKey) { showToast('No API key — check settings'); return; }
+
+  // Show loading
+  document.getElementById('capture-section').classList.add('hidden');
+  document.getElementById('loading-section').classList.remove('hidden');
+  document.getElementById('results-section').classList.add('hidden');
+
+  try {
+    await setStep(1, 800);
+    await setStep(2, 600);
+
+    const prompt = buildPrompt();
+    const response = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01'
+      },
+      body: JSON.stringify({
+        model: 'claude-opus-4-5',
+        max_tokens: 2000,
+        messages: [{
+          role: 'user',
+          content: [
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: currentImageMime, data: currentImageBase64 }
+            },
+            { type: 'text', text: prompt }
+          ]
+        }]
+      })
+    });
+
+    await setStep(3, 400);
+
+    if (!response.ok) {
+      const err = await response.json();
+      throw new Error(err.error?.message || 'API error');
+    }
+
+    const data = await response.json();
+    const text = data.content[0]?.text || '';
+    await setStep(4, 400);
+
+    // Parse JSON from response
+    let analysis;
+    try {
+      const jsonMatch = text.match(/```json\s*([\s\S]*?)\s*```/) || text.match(/\{[\s\S]*\}/);
+      const jsonStr = jsonMatch ? (jsonMatch[1] || jsonMatch[0]) : text;
+      analysis = JSON.parse(jsonStr);
+    } catch {
+      throw new Error('Could not parse card analysis. Please try again with a clearer image.');
+    }
+
+    currentAnalysis = analysis;
+    renderResults(analysis);
+
+  } catch (err) {
+    console.error(err);
+    document.getElementById('loading-section').classList.add('hidden');
+    document.getElementById('capture-section').classList.remove('hidden');
+    showToast('Error: ' + (err.message || 'Analysis failed'));
+  }
+}
+
+async function setStep(num, delay) {
+  await sleep(delay);
+  for (let i = 1; i <= 4; i++) {
+    const el = document.getElementById(`step-${i}`);
+    if (i < num) { el.classList.remove('active'); el.classList.add('done'); el.textContent = '✓ ' + el.textContent.replace('✓ ', ''); }
+    else if (i === num) { el.classList.add('active'); el.classList.remove('done'); }
+    else { el.classList.remove('active', 'done'); }
+  }
+}
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+// ─── Prompt ───
+function buildPrompt() {
+  return `You are an expert trading card grader and appraiser with 20+ years of experience grading cards for PSA, BGS/Beckett, and SGC. Analyze this trading card image carefully.
+
+Respond ONLY with a JSON object (no markdown text outside the JSON block) in this exact format:
+
+\`\`\`json
+{
+  "card": {
+    "name": "Player/Character full name",
+    "year": "Year",
+    "set": "Set/Series name",
+    "variation": "Parallel/variant if visible (e.g. Refractor, Holo, Base)",
+    "number": "Card number if visible",
+    "sport_type": "Sport or Card Type (e.g. Baseball, Football, Basketball, Pokemon, MTG, Soccer)",
+    "manufacturer": "Card manufacturer (e.g. Topps, Panini, Upper Deck, Pokemon Company)"
+  },
+  "psa": {
+    "grade": 8.5,
+    "label": "Near Mint-Mint+",
+    "confidence": "high|medium|low"
+  },
+  "bgs": {
+    "grade": 8.5,
+    "label": "Near Mint-Mint+",
+    "centering": 8.5,
+    "corners": 8.5,
+    "edges": 9.0,
+    "surface": 8.5,
+    "confidence": "high|medium|low"
+  },
+  "condition_notes": "2-3 sentences describing specific visible defects, centering, surface issues, print quality, etc. Be specific.",
+  "grade_worthy": "yes|no|borderline",
+  "grade_worthy_reason": "1-2 sentence explanation of whether submitting for grading makes financial sense based on the estimated grade.",
+  "values": {
+    "raw": { "low": 5, "high": 15 },
+    "psa6": { "low": 10, "high": 20 },
+    "psa7": { "low": 15, "high": 30 },
+    "psa8": { "low": 25, "high": 50 },
+    "psa9": { "low": 60, "high": 120 },
+    "psa10": { "low": 200, "high": 500 },
+    "bgs8": { "low": 20, "high": 45 },
+    "bgs9": { "low": 55, "high": 110 },
+    "bgs95": { "low": 120, "high": 300 },
+    "bgs10": { "low": 400, "high": 1200 }
+  },
+  "comps": {
+    "ebay": [
+      { "grade": "PSA 8", "price": 42.00, "date": "May 2025" },
+      { "grade": "PSA 9", "price": 87.50, "date": "Apr 2025" },
+      { "grade": "Raw", "price": 18.00, "date": "May 2025" },
+      { "grade": "BGS 8.5", "price": 55.00, "date": "Mar 2025" },
+      { "grade": "PSA 10", "price": 320.00, "date": "Feb 2025" }
+    ],
+    "scp": [
+      { "grade": "PSA 9", "price": 92.00, "date": "Apr 2025" },
+      { "grade": "PSA 8", "price": 38.00, "date": "Mar 2025" },
+      { "grade": "BGS 9", "price": 78.00, "date": "Feb 2025" },
+      { "grade": "PSA 10", "price": 290.00, "date": "Jan 2025" }
+    ],
+    "cardladder": [
+      { "grade": "PSA 9", "price": 89.00, "date": "May 2025" },
+      { "grade": "PSA 8", "price": 40.00, "date": "Apr 2025" },
+      { "grade": "BGS 8.5", "price": 52.00, "date": "Mar 2025" },
+      { "grade": "PSA 10", "price": 310.00, "date": "Feb 2025" }
+    ]
+  }
+}
+\`\`\`
+
+Important:
+- PSA grades: 1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9, 10 (whole numbers preferred, half grades rare)
+- BGS grades: 1-10 in 0.5 increments for subgrades and overall
+- Base all value estimates on real market knowledge for this specific card
+- Comp prices should reflect realistic recent sold listings (not asking price)
+- If you cannot identify the card clearly, still provide your best analysis with low confidence
+- Adjust values based on the card's actual market — a common base card has very different values than a short print or rookie`;
+}
+
+// ─── Render Results ───
+function renderResults(data) {
+  document.getElementById('loading-section').classList.add('hidden');
+  document.getElementById('results-section').classList.remove('hidden');
+
+  // Card identity
+  document.getElementById('card-sport').textContent = data.card.sport_type || 'Trading Card';
+  document.getElementById('card-name').textContent = data.card.name || 'Unknown Card';
+  document.getElementById('card-details').textContent = [data.card.year, data.card.variation, data.card.number ? `#${data.card.number}` : null].filter(Boolean).join(' · ');
+  document.getElementById('card-set').textContent = [data.card.manufacturer, data.card.set].filter(Boolean).join(' · ');
+
+  // PSA Grade
+  const psaGrade = data.psa?.grade ?? '—';
+  document.getElementById('psa-grade').textContent = psaGrade;
+  document.getElementById('psa-label').textContent = data.psa?.label || GRADE_LABELS[psaGrade] || '';
+  setTimeout(() => {
+    document.getElementById('psa-bar').style.width = `${(psaGrade / 10) * 100}%`;
+  }, 100);
+
+  // BGS Grade
+  const bgsGrade = data.bgs?.grade ?? '—';
+  document.getElementById('bgs-grade').textContent = bgsGrade;
+  document.getElementById('bgs-label').textContent = data.bgs?.label || GRADE_LABELS[bgsGrade] || '';
+  setTimeout(() => {
+    document.getElementById('bgs-bar').style.width = `${(bgsGrade / 10) * 100}%`;
+  }, 150);
+
+  // BGS subgrades
+  document.getElementById('bgs-centering').textContent = data.bgs?.centering ?? '—';
+  document.getElementById('bgs-corners').textContent = data.bgs?.corners ?? '—';
+  document.getElementById('bgs-edges').textContent = data.bgs?.edges ?? '—';
+  document.getElementById('bgs-surface').textContent = data.bgs?.surface ?? '—';
+
+  // Condition notes
+  const notesEl = document.getElementById('condition-notes');
+  notesEl.textContent = data.condition_notes || '';
+
+  // Grade verdict
+  const verdictEl = document.getElementById('grade-verdict');
+  verdictEl.className = 'grade-verdict';
+  if (data.grade_worthy === 'yes') {
+    verdictEl.classList.add('worthy');
+    verdictEl.innerHTML = `✅ Grade Worthy — ${data.grade_worthy_reason || ''}`;
+  } else if (data.grade_worthy === 'no') {
+    verdictEl.classList.add('not-worthy');
+    verdictEl.innerHTML = `❌ Not Grade Worthy — ${data.grade_worthy_reason || ''}`;
+  } else {
+    verdictEl.classList.add('borderline');
+    verdictEl.innerHTML = `⚠️ Borderline — ${data.grade_worthy_reason || ''}`;
+  }
+
+  // Value table
+  renderValueTable(data.values, psaGrade, bgsGrade);
+
+  // Comps
+  renderComps(data, currentSource);
+
+  // Scroll to results
+  document.querySelector('.app-main').scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function renderValueTable(values, psaGrade, bgsGrade) {
+  const tbody = document.getElementById('value-table-body');
+  const rows = [
+    { label: 'Raw / Ungraded', raw: values?.raw, psa: null, bgs: null, key: 'raw' },
+    { label: 'PSA 6 / BGS 6',   psa: values?.psa6,  bgs: values?.bgs8,  key: '6' },
+    { label: 'PSA 7 / BGS 7',   psa: values?.psa7,  bgs: null,          key: '7' },
+    { label: 'PSA 8 / BGS 8',   psa: values?.psa8,  bgs: values?.bgs8,  key: '8' },
+    { label: 'PSA 9 / BGS 9',   psa: values?.psa9,  bgs: values?.bgs9,  key: '9' },
+    { label: 'PSA 9.5 / BGS 9.5', psa: null, bgs: values?.bgs95, key: '9.5' },
+    { label: 'PSA 10 / BGS 10 ⭐', psa: values?.psa10, bgs: values?.bgs10, key: '10' },
+  ];
+
+  tbody.innerHTML = rows.map(row => {
+    const isHighlight = (parseFloat(psaGrade) === parseFloat(row.key)) || (parseFloat(bgsGrade) === parseFloat(row.key));
+    const isGem = row.key === '10';
+    const fmt = v => v ? `$${v.low}–$${v.high}` : '—';
+    return `<tr class="${isHighlight ? 'highlight-row' : ''} ${isGem ? 'grade-gem' : ''}">
+      <td>${row.label}</td>
+      <td>${fmt(row.psa || row.raw)}</td>
+      <td>${fmt(row.bgs)}</td>
+      <td>${row.key === 'raw' ? fmt(row.raw) : '—'}</td>
+    </tr>`;
+  }).join('');
+}
+
+function renderComps(data, source) {
+  const comps = data.comps?.[source] || [];
+  const list = document.getElementById('comps-list');
+  if (!comps.length) {
+    list.innerHTML = '<p style="color:var(--text-dim);font-size:13px;text-align:center;padding:16px;">No comps available</p>';
+    return;
+  }
+  list.innerHTML = comps.map(c => `
+    <div class="comp-item">
+      <div class="comp-left">
+        <span class="comp-grade">${c.grade}</span>
+        <span class="comp-date">${c.date}</span>
+      </div>
+      <span class="comp-price">$${Number(c.price).toFixed(2)}</span>
+    </div>
+  `).join('');
+}
+
+// ─── Share ───
+async function shareReport() {
+  if (!currentAnalysis) return;
+  const d = currentAnalysis;
+  const text = `CardGrade Report\n${d.card.name} — ${d.card.year} ${d.card.set}\nPSA Est: ${d.psa?.grade} | BGS Est: ${d.bgs?.grade}\n${d.grade_worthy === 'yes' ? '✅ Grade Worthy' : d.grade_worthy === 'no' ? '❌ Not Grade Worthy' : '⚠️ Borderline'}\n\nAnalyzed with CardGrade`;
+  if (navigator.share) {
+    try { await navigator.share({ title: 'CardGrade Report', text }); } catch {}
+  } else {
+    await navigator.clipboard.writeText(text);
+    showToast('Report copied to clipboard');
+  }
+}
+
+// ─── Toast ───
+function showToast(msg) {
+  let toast = document.getElementById('cg-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'cg-toast';
+    toast.className = 'toast';
+    document.body.appendChild(toast);
+  }
+  toast.textContent = msg;
+  toast.classList.add('show');
+  setTimeout(() => toast.classList.remove('show'), 2800);
+}
